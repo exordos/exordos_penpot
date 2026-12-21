@@ -30,9 +30,24 @@ if [ -z "${ELEMENTIZER_BOOTSTRAPPING:-}" ]; then
 fi
 
 if [ -f "$ENV_FILE" ]; then
-    set -a
-    . "$ENV_FILE"
-    set +a
+    # Manifest variables include operator-supplied origins. Read literal values
+    # without evaluating shell syntax, even if a value contains a quote.
+    while IFS= read -r line || [[ -n $line ]]; do
+        case "$line" in
+            ""|"#"*) continue ;;
+        esac
+        [[ $line =~ ^(PENPOT_[A-Z0-9_]+|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|JAVA_TOOL_OPTIONS|PLAYWRIGHT_BROWSERS_PATH|EXORDOS_PUBLIC_URL)= ]] || exit 1
+        name=${line%%=*}
+        value=${line#*=}
+        if [[ $value == \'*\' ]]; then
+            value=${value:1:-1}
+        fi
+        export "$name=$value"
+    done < "$ENV_FILE"
+fi
+# Only the backend needs object storage and the IAM client secret.
+if [[ $1 != backend/target/dist ]]; then
+    unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY PENPOT_OIDC_CLIENT_SECRET PENPOT_DATABASE_PASSWORD
 fi
 export JAVA_HOME=/opt/exordos-java
 export PATH="$JAVA_HOME/bin:$PATH"
