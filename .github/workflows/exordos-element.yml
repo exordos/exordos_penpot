@@ -1,0 +1,25 @@
+name: Exordos element
+
+on:
+  push:
+    branches-ignore:
+      - master
+    tags:
+      - '*'
+  workflow_dispatch:
+
+concurrency:
+  group: exordos-element-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  build:
+    if: ${{ github.actor != 'dependabot[bot]' }}
+    uses: exordos/exordos_ci/.github/workflows/element_build.yml@master
+    permissions:
+      contents: read
+    with:
+      element-dir: output
+      latest: ${{ github.ref_type == 'tag' }}
+    secrets:
+      PUSH_CFG: ${{ secrets.PUSH_CFG }}
