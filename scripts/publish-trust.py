@@ -47,14 +47,14 @@ def publish(cli, target):
             or endpoint["project_id"] != trust["project_id"]):
         raise ValueError("Check the installed Penpot endpoint and project")
     pem = certificate(target, url.hostname)
-    if (trust["value"] or "").strip() == pem:
+    if (trust.get("value") or "").strip() == pem:
         return
     ident = str(uuid.UUID(trust["uuid"]))
     subprocess.run([*cli, "set", ident, "--from-file", "-"], input=pem,
                    text=True, check=True, stdout=subprocess.DEVNULL)
     for _ in range(30):
         current = variable(cli, "penpot_trust_pem")
-        if current["uuid"] == ident and (current["value"] or "").strip() == pem:
+        if current["uuid"] == ident and (current.get("value") or "").strip() == pem:
             return
         time.sleep(2)
     raise RuntimeError("Core did not select the new Penpot trust certificate")

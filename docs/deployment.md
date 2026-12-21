@@ -2,8 +2,8 @@
 
 The `penpot` element needs Core, DBaaS and S3aaS. It creates a PostgreSQL
 database, a single-node RustFS instance with a private bucket and a scoped
-service user, and an IAM client and identity provider. Redis runs on the app
-node. Select `penpot_s3_disk_size` before provisioning if the default
+service user, and an IAM client and identity provider. The app node uses 6 GiB of RAM
+for the JVM, exporter, browser workers, nginx and Redis. Select `penpot_s3_disk_size` before provisioning if the default
 20 GiB is insufficient. New objects go to S3. Keep the existing data disk
 for Redis, old filesystem objects and the node's TLS identity.
 
