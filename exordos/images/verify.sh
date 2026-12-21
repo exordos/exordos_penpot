@@ -57,6 +57,12 @@ runuser -u app -- env -i HOME=/var/lib/app USER=app LOGNAME=app \
 # the program's own check (nginx -t, caddy validate, ...), as the unit would
 # run it.
 
+# Exercise the real certificate helper with a disposable pair for nginx -t.
+mkdir -p /etc/penpot
+mkdir /etc/penpot/tls
+trap 'rm -f /etc/penpot/tls/server.{key,crt}; rmdir /etc/penpot/tls' EXIT
+/usr/local/libexec/elementizer/penpot/ensure-tls.sh /etc/penpot/tls penpot.verify.invalid app
+
 # Render the nginx configuration exactly as the unit will (the launcher
 # restores config.js, the entrypoint renders the templates and would then
 # exec nginx - here it execs true), and validate it with nginx's own check
@@ -64,7 +70,7 @@ runuser -u app -- env -i HOME=/var/lib/app USER=app LOGNAME=app \
 runuser -u app -- env -i HOME=/var/lib/app USER=app LOGNAME=app \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     ELEMENTIZER_BOOTSTRAPPING=1 \
-    PENPOT_FLAGS='enable-log-emails disable-admin-console enable-air-gapped-conf disable-google-fonts-provider disable-dashboard-templates-section disable-telemetry' \
+    PENPOT_FLAGS='enable-login-with-oidc disable-admin-console enable-air-gapped-conf disable-google-fonts-provider disable-dashboard-templates-section disable-telemetry' \
     PENPOT_PUBLIC_URI='https://penpot.verify.invalid' \
     PENPOT_BACKEND_URI='http://127.0.0.1:6060' \
     PENPOT_EXPORTER_URI='http://127.0.0.1:6061' \
@@ -77,6 +83,10 @@ runuser -u app -- env -i HOME=/var/lib/app USER=app LOGNAME=app \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /usr/sbin/nginx -t -c /etc/nginx/nginx.conf \
     || { echo "verify: the rendered nginx configuration is not valid" >&2; exit 1; }
+if grep -qi 'x-internal-redirect' /etc/nginx/nginx.conf; then
+    echo "verify: nginx exposes internal asset redirects" >&2
+    exit 1
+fi
 # The air-gapped render removed the external proxy includes; restore them
 # in the image so the entrypoint removes them again on every real start.
 cp -f /opt/penpot/docker/images/files/nginx-external-locations.conf \

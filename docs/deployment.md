@@ -1,0 +1,75 @@
+# Penpot 2.20.0 on Exordos
+
+The `penpot` element needs Core, DBaaS and S3aaS. It creates a PostgreSQL
+database, a single-node RustFS instance with a private bucket and a scoped
+service user, and an IAM client and identity provider. Redis runs on the app
+node. Select `penpot_s3_disk_size` before provisioning if the default
+20 GiB is insufficient. New objects go to S3. Keep the existing data disk
+for Redis, old filesystem objects and the node's TLS identity.
+
+## Configure access
+
+1. Set `penpot_iam_host` to the DNS name of the platform HTTPS entry point
+   serving the sign-in UI at `/` and the Core API at `/api/core/`. The
+   default is the internal Core hostname. Use a host reachable by both the
+   browser and Penpot, with a certificate trusted by both the browser and
+   the Java runtime. This exact hostname is allowed for Penpot's outbound
+   requests. Never use an untrusted host here.
+2. Set `penpot_public_uri` to the browser's HTTPS origin without a trailing
+   slash. It defaults to `penpot_endpoint`. Penpot and the IAM callback
+   share this origin. The callback path is `/api/auth/oidc/callback`.
+   Local password login remains available. Configure SMTP before relying
+   on email verification or invitations.
+3. Deploy the main element. Its internal DNS record points directly to the
+   node. The node generates a self-signed certificate for `penpot_domain`
+   on first boot and reuses it on updates. The nginx service listens on
+   HTTPS port 8443. Restrict access to trusted clients and the load balancer.
+4. After confirming the SSH host key of this exact node through a trusted
+   control channel, run the following post-deploy step on the operator host.
+   Use an authenticated Exordos CLI 3.3.16 profile, Python 3 and OpenSSL 3.
+   The SSH destination may use a configured jump host.
+
+   ```sh
+   python3 scripts/publish-trust.py --realm "$REALM" "$PENPOT_SSH_TARGET"
+   ```
+
+   The helper reads only the public leaf over verified SSH, checks its
+   self-signature, validity and DNS name and writes it through the CLI to
+   the exported `penpot_trust_pem` variable. It checks read-back. The
+   variable has no usable value until this step succeeds. Never source trust
+   from an unauthenticated first connection or export the private key.
+5. Configure the external load balancer with the user-facing certificate.
+   Forward HTTPS to `penpot_endpoint`, trust the exported PEM only for this
+   backend and verify the name in `penpot_domain` with SNI. Preserve the
+   browser Host and WebSocket upgrade headers. Allow large uploads. The
+   optional `penpot_publication` element now creates external DNS and sets
+   the browser origin from that record. Its public IP must belong to the
+   external load balancer. Neither element configures a Core LB route.
+
+## Upgrade and rotation
+
+Before upgrading, snapshot PostgreSQL and persistent data. Review the
+[2.20.0 migration notes](https://github.com/penpot/penpot/releases/tag/2.20.0),
+especially for large databases and existing audit consumers. A filesystem
+object remains on its original backend until separately migrated.
+
+The old publication imports the Core LB pool. Plan a maintenance window
+to move its consumers and retire that binding before replacing the old
+elements. Preserve DNS settings and configure the external load balancer
+before switching users. A legacy Realm HTTP route is no longer provisioned.
+
+The node certificate is valid for one year. Monitor expiry. For a planned
+rotation, generate a fresh pair in a separate protected directory with
+`ensure-tls.sh DIRECTORY DOMAIN app` on the node. Add the new public leaf
+to the load balancer's trust alongside the old leaf first. Switch both
+files on the persistent volume during maintenance, restart nginx through
+the element service, rerun the publishing step and verify the new connection
+before retiring old trust. A missing half of the pair or an expired
+certificate fails validation. An image update never silently rotates trust.
+
+## Before switching traffic
+
+Build with `exordos build`. Verify HTTPS with the exported PEM and hostname,
+check `/readyz` and confirm the IAM callback uses the browser origin. Open a
+document in two sessions, upload and retrieve an image and check the private
+bucket. Confirm exports and legacy assets work before switching users.

@@ -48,7 +48,7 @@ check_state_path() {
     fi
 }
 # From the plan: where the application keeps its state.
-# Uploaded assets and object storage (fs backend), served by nginx via X-Accel-Redirect; the nginx internal alias must point at this same path
+# Keep filesystem objects from previous versions readable after switching to S3.
 check_state_path /opt/data/assets
 check_state_path "$PERSISTENT_MOUNT"/opt/data/assets
 mkdir -p /opt/data/assets
@@ -62,6 +62,15 @@ migrate_to_persistent /var/lib/redis "$PERSISTENT_MOUNT"/var/lib/redis redis red
 # The platform writes the env file (the config resource in the manifest);
 # wait for it before doing anything that reads the settings.
 while [ ! -s "$ENV_FILE" ]; do sleep 1; done
+
+# Install a per-node certificate on the persistent disk before nginx starts.
+while [ ! -s /etc/penpot/tls-domain ]; do sleep 1; done
+check_state_path /etc/penpot/tls
+check_state_path "$PERSISTENT_MOUNT"/etc/penpot/tls
+mkdir -p /etc/penpot/tls
+migrate_to_persistent /etc/penpot/tls "$PERSISTENT_MOUNT"/etc/penpot/tls root root
+chmod 0755 /etc/penpot/tls
+/usr/local/libexec/elementizer/penpot/ensure-tls.sh /etc/penpot/tls "$(cat /etc/penpot/tls-domain)" app
 
 # The redis fallback (knowledge/fallbacks): its configs, written by the platform.
 while [ ! -s /etc/redis/elementizer.conf ]; do sleep 1; done
