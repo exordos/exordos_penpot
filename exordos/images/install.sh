@@ -175,6 +175,11 @@ sed -i \
     -e 's|rm /etc/nginx/overrides/location.d/external-locations.conf|rm -f /etc/nginx/overrides/location.d/external-locations.conf|' \
     docker/images/files/nginx-entrypoint.sh
 
+# Penpot 2.20.0 reads the configured host in the backend, but its Node
+# exporter calls listen(port) and otherwise exposes the internal API.
+sed -i 's/(\.listen server port)/(.listen server port "127.0.0.1")/' exporter/src/app/http.cljs
+grep -Fq '(.listen server port "127.0.0.1")' exporter/src/app/http.cljs
+
 # From the plan: how the application installs and builds - each
 # command in a subshell of its own, so that each starts from $APP_DIR
 # whatever the one before changed to.

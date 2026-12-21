@@ -39,7 +39,8 @@ resources:
       name: penpot
       project_id: 12345678-c625-4fee-81d5-f691897b8142
       cores: $penpot.imports.$var_default_cores:value
-      ram: $penpot.imports.$var_default_ram:value
+      # The JVM, Wasm exporter and browser workers share this node.
+      ram: 6144
       disk_spec:
         kind: disks
         disks:

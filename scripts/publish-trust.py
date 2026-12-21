@@ -82,14 +82,14 @@ def publish(base, target):
     pem = certificate(target, url.hostname)
     check_iam(base, variable(cli, "penpot_iam_host")["value"],
               variable(cli, "penpot_public_uri")["value"])
-    if (trust["value"] or "").strip() == pem:
+    if (trust.get("value") or "").strip() == pem:
         return
     ident = str(uuid.UUID(trust["uuid"]))
     subprocess.run([*cli, "set", ident, "--from-file", "-"], input=pem,
                    text=True, check=True, stdout=subprocess.DEVNULL)
     for _ in range(30):
         current = variable(cli, "penpot_trust_pem")
-        if current["uuid"] == ident and (current["value"] or "").strip() == pem:
+        if current["uuid"] == ident and (current.get("value") or "").strip() == pem:
             return
         time.sleep(2)
     raise RuntimeError("Core did not select the new Penpot trust certificate")
