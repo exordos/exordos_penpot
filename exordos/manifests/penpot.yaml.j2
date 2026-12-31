@@ -7,11 +7,11 @@ version: "{{ version }}"
 api_version: v1
 requirements:
   core:
-    from_version: 0.6.8
+    from_version: 0.6.7
   dbaas:
     from_version: 2.2.4
-  ecosystem_realm:
-    from_version: 0.6.8
+  s3aas:
+    from_version: 0.3.1
 imports:
   var_default_cores:
     element: $core
@@ -25,21 +25,22 @@ imports:
     element: $dbaas
     kind: resource
     link: $dbaas.types.postgres.versions.$pg18
-  core_lb:
+  local_domain:
     element: $core
     kind: resource
-    link: $core.network.lb.$core_lb
-  var_realm_ingress_ipv4:
-    element: $ecosystem_realm
-    link: $core.vs.variables.$realm_ingress_ipv4
+    link: $core.dns.domains.$local_domain
+  rustfs_1:
+    element: $s3aas
     kind: resource
+    link: $s3aas.types.s3.versions.$rustfs_1
 resources:
   $core.compute.nodes:
     penpot_node:
       name: penpot
       project_id: 12345678-c625-4fee-81d5-f691897b8142
       cores: $penpot.imports.$var_default_cores:value
-      ram: $penpot.imports.$var_default_ram:value
+      # The JVM, Wasm exporter and browser workers share this node.
+      ram: 6144
       disk_spec:
         kind: disks
         disks:
@@ -49,26 +50,45 @@ resources:
         - size: $core.vs.variables.$penpot_data_disk_size:value
           label: data
   $core.vs.variables:
-    penpot_realm_ingress_ipv4:
-      name: penpot_realm_ingress_ipv4
+    penpot_domain:
+      name: penpot_domain
       project_id: 12345678-c625-4fee-81d5-f691897b8142
       setter:
         kind: selector
         selector_strategy: latest
-    penpot_realm_public_scheme:
-      name: penpot_realm_public_scheme
+    penpot_endpoint:
+      name: penpot_endpoint
       project_id: 12345678-c625-4fee-81d5-f691897b8142
       setter:
         kind: selector
         selector_strategy: latest
-    penpot_realm_public_record:
-      name: penpot_realm_public_record
+    penpot_trust_pem:
+      name: penpot_trust_pem
       project_id: 12345678-c625-4fee-81d5-f691897b8142
       setter:
         kind: selector
         selector_strategy: latest
-      tags:
-      - user
+    penpot_public_uri:
+      name: penpot_public_uri
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      setter:
+        kind: selector
+        selector_strategy: latest
+      tags: [user]
+    penpot_iam_host:
+      name: penpot_iam_host
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      setter:
+        kind: selector
+        selector_strategy: latest
+      tags: [user]
+    penpot_s3_disk_size:
+      name: penpot_s3_disk_size
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      setter:
+        kind: selector
+        selector_strategy: latest
+      tags: [user]
     penpot_data_disk_size:
       name: penpot_data_disk_size
       project_id: 12345678-c625-4fee-81d5-f691897b8142
@@ -76,26 +96,36 @@ resources:
         kind: selector
         selector_strategy: latest
   $core.vs.values:
-    penpot_realm_ingress_ipv4:
-      name: penpot_realm_ingress_ipv4
+    penpot_domain:
+      name: penpot_domain
       project_id: 12345678-c625-4fee-81d5-f691897b8142
-      variable: $core.vs.variables.$penpot_realm_ingress_ipv4:uuid
-      value: $penpot.imports.$var_realm_ingress_ipv4:value
-    penpot_realm_public_scheme:
-      name: penpot_realm_public_scheme
+      variable: $core.vs.variables.$penpot_domain:uuid
+      value: f"penpot.{$penpot.imports.$local_domain:name}"
+    penpot_endpoint:
+      name: penpot_endpoint
       project_id: 12345678-c625-4fee-81d5-f691897b8142
-      variable: $core.vs.variables.$penpot_realm_public_scheme:uuid
-      value: https
-    penpot_realm_public_record:
-      name: penpot_realm_public_record
+      variable: $core.vs.variables.$penpot_endpoint:uuid
+      value: f"https://{$core.vs.variables.$penpot_domain:value}:8443"
+    penpot_public_uri:
+      name: penpot_public_uri
       project_id: 12345678-c625-4fee-81d5-f691897b8142
-      variable: $core.vs.variables.$penpot_realm_public_record:uuid
-      value: penpot
+      variable: $core.vs.variables.$penpot_public_uri:uuid
+      value: $core.vs.variables.$penpot_endpoint:value
+    penpot_iam_host:
+      name: penpot_iam_host
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      variable: $core.vs.variables.$penpot_iam_host:uuid
+      value: f"core.{$penpot.imports.$local_domain:name}"
+    penpot_s3_disk_size:
+      name: penpot_s3_disk_size
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      variable: $core.vs.variables.$penpot_s3_disk_size:uuid
+      value: 20
     penpot_data_disk_size:
-      name: penpot data disk size
+      name: penpot_data_disk_size
       project_id: 12345678-c625-4fee-81d5-f691897b8142
-      value: 10
       variable: $core.vs.variables.$penpot_data_disk_size:uuid
+      value: 10
   $core.config.configs:
     penpot_env:
       project_id: 12345678-c625-4fee-81d5-f691897b8142
@@ -113,26 +143,31 @@ resources:
         kind: text
         content: |
           f"
-          # External domain for Penpot; leave null to serve on the realm's own address.
-          # domain: the deployer's own domain - none yet; the address the realm publishes the application at is EXORDOS_PUBLIC_URL.
-          # Space-separated enable-*/disable-* feature tokens; registration, password login and email verification stay on by default.
-          PENPOT_FLAGS='enable-log-emails disable-admin-console enable-air-gapped-conf disable-google-fonts-provider disable-dashboard-templates-section disable-telemetry'
-          # Comma-separated emails; accounts registered with these addresses become administrators.
-          # PENPOT_ADMINS is left unset on purpose: an empty value is a value, not unset (handbook). Add it to make the next registered accounts administrators.
-          # Canonical external URL of the app, set on backend, exporter and nginx; defaults to the realm's public address (EXORDOS_PUBLIC_URL).
-          PENPOT_PUBLIC_URI='{$core.vs.variables.$penpot_realm_public_scheme:value}://{$core.dns.domains.records.$penpot_dns:full_name}'
+          PENPOT_FLAGS='enable-login-with-oidc disable-admin-console enable-air-gapped-conf disable-google-fonts-provider disable-dashboard-templates-section disable-telemetry'
+          PENPOT_PUBLIC_URI='{$core.vs.variables.$penpot_public_uri:value}'
+          EXORDOS_PUBLIC_URL='{$core.vs.variables.$penpot_public_uri:value}'
+          PENPOT_OIDC_BASE_URI='https://{$core.vs.variables.$penpot_iam_host:value}/api/core/v1/iam'
+          PENPOT_OIDC_CLIENT_ID='{$core.iam.clients.$penpot_oidc:client_id}'
+          PENPOT_OIDC_CLIENT_SECRET='{$core.secret.passwords.$penpot_oidc_secret:value}'
+          PENPOT_OIDC_AUTH_URI='https://{$core.vs.variables.$penpot_iam_host:value}/api/core/v1/iam/idp/{$core.iam.idp.$penpot_idp:uuid}/actions/authorize/invoke'
+          PENPOT_OIDC_TOKEN_URI='https://{$core.vs.variables.$penpot_iam_host:value}/api/core/v1/iam/clients/{$core.iam.clients.$penpot_oidc:uuid}/actions/get_token/invoke'
+          PENPOT_OIDC_USER_URI='https://{$core.vs.variables.$penpot_iam_host:value}/api/core/v1/iam/clients/{$core.iam.clients.$penpot_oidc:uuid}/actions/userinfo'
+          PENPOT_OIDC_USER_INFO_SOURCE=userinfo
+          PENPOT_SSRF_ALLOWED_HOSTS='{$core.vs.variables.$penpot_iam_host:value}'
           # Directory holding Playwright's Chromium for the exporter; must match the value used at build time.
           PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
           # Maximum request body size in bytes, used by the backend and by nginx client_max_body_size.
           PENPOT_HTTP_SERVER_MAX_BODY_SIZE=367001600
           # The backend JVM sizes its heap from the node, leaving room for Chromium, Node, nginx and Redis.
           JAVA_TOOL_OPTIONS='-XX:MaxRAMPercentage=50'
-          # Switched off (the plan's dependencies): S3-compatible object storage (alternative to filesystem storage).
-          PENPOT_OBJECTS_STORAGE_BACKEND=fs
+          PENPOT_OBJECTS_STORAGE_BACKEND=s3
+          PENPOT_OBJECTS_STORAGE_S3_ENDPOINT='http://{$s3aas.types.s3.instances.$penpot_s3:join(ipsv4)}:9000'
+          PENPOT_OBJECTS_STORAGE_S3_BUCKET='{$s3aas.types.s3.instances.$penpot_s3.buckets.$penpot_assets:name}'
+          PENPOT_OBJECTS_STORAGE_S3_REGION=us-east-1
+          AWS_ACCESS_KEY_ID='{$core.secret.passwords.$penpot_s3_access_key:value}'
+          AWS_SECRET_ACCESS_KEY='{$core.secret.passwords.$penpot_s3_secret_key:value}'
+          # Existing objects retain their original backend in PostgreSQL.
           PENPOT_OBJECTS_STORAGE_FS_DIRECTORY=/opt/data/assets
-          # Switched off (the plan's dependencies): SMTP server for registration and invitation emails.
-          # PENPOT_SMTP_HOST: left unset - off without it; enable-log-emails prints the verification links to the backend log.
-          # Switched off (the plan's dependencies): telemetry.penpot.app usage reporting.
           PENPOT_TELEMETRY_ENABLED=false
           # app/db.clj prepends jdbc: itself: the URI carries no credentials, user and password go separately. Never the catalog dsn.
           PENPOT_DATABASE_URI='postgresql://{$dbaas.types.postgres.instances.$penpot_postgres:join(ipsv4)}:5432/{$dbaas.types.postgres.instances.$penpot_postgres.databases.$penpot_postgres_db:name}'
@@ -141,16 +176,25 @@ resources:
           PENPOT_REDIS_URI='redis://:{$core.secret.passwords.$penpot_redis_password:value}@127.0.0.1:6379/0'
           PENPOT_SECRET_KEY='{$core.secret.passwords.$penpot_secret_penpot_secret_key:value}'
           # The three processes share this node: nginx proxies to the backend and the exporter on the loopback, and the exporter renders the SPA through nginx.
+          PENPOT_HTTP_SERVER_HOST=127.0.0.1
           PENPOT_BACKEND_URI='http://127.0.0.1:6060'
           PENPOT_EXPORTER_URI='http://127.0.0.1:6061'
           PENPOT_INTERNAL_URI='http://127.0.0.1:8080'
-          # The realm's load balancer reaches nginx over IPv4 only.
           PENPOT_DISABLE_IPV6_LISTEN=true
-          # Every proxy target is an IP literal, so the nginx resolver is never consulted; it only has to be a valid address even on a node without a nameserver.
           PENPOT_INTERNAL_RESOLVER=127.0.0.53
-          # The address users open the application at, as the realm publishes it: its base URL, allowed hosts and origins.
-          EXORDOS_PUBLIC_URL='{$core.vs.variables.$penpot_realm_public_scheme:value}://{$core.dns.domains.records.$penpot_dns:full_name}'
           "
+    penpot_tls_domain:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      path: /etc/penpot/tls-domain
+      target:
+        kind: node
+        node: $core.compute.nodes.$penpot_node:uuid
+      owner: root
+      group: root
+      mode: '0644'
+      body:
+        kind: text
+        content: $core.vs.variables.$penpot_domain:value
     penpot_redis_conf:
       project_id: 12345678-c625-4fee-81d5-f691897b8142
       path: /etc/redis/elementizer.conf
@@ -206,55 +250,65 @@ resources:
         kind: simple
         count: 1
       target_status: enabled
-  $penpot.imports.$core_lb.backend_pools:
-    penpot_ui_pool:
-      project_id: 12345678-c625-4fee-81d5-f691897b8142
-      parent: $penpot.imports.$core_lb:uuid
-      endpoints:
-      - kind: host
-        host: $core.compute.nodes.$penpot_node:default_network:ipv4
-        port: 8080
-        weight: 1
-  $core.dns.domains.records:
+  $penpot.imports.$local_domain.records:
     penpot_dns:
       project_id: 12345678-c625-4fee-81d5-f691897b8142
-      domain: b8617d7e-7ad0-4bd3-9cf4-4ee2b7a886b8
+      domain: $penpot.imports.$local_domain:uuid
       type: A
       record:
         kind: A
-        name: $core.vs.variables.$penpot_realm_public_record:value
-        address: $core.vs.variables.$penpot_realm_ingress_ipv4:value
-  $penpot.imports.$core_lb.vhosts:
-    penpot_http:
+        name: penpot
+        address: $core.compute.nodes.$penpot_node:default_network:ipv4
+  $core.secret.rsa_keys:
+    penpot_oidc_signing_key:
+      name: penpot-oidc-signing-key
       project_id: 12345678-c625-4fee-81d5-f691897b8142
-      parent: $penpot.imports.$core_lb:uuid
-      domains:
-      - $core.dns.domains.records.$penpot_dns:full_name
-      protocol: http
-      port: 80
-  $core.network.lb.$core_lb.vhosts.$penpot_http.routes:
-    penpot_ui_route:
+      constructor:
+        kind: plain
+      bitness: 2048
+  $core.iam.clients:
+    penpot_oidc:
+      name: Penpot OIDC client
+      client_id: penpot-oidc
       project_id: 12345678-c625-4fee-81d5-f691897b8142
-      parent: $core.network.lb.$core_lb.vhosts.$penpot_http:uuid
-      condition:
-        kind: prefix
-        value: /
-        allowed_ips:
-        - 0.0.0.0/0
-        actions:
-        - kind: backend
-          pool: $core.network.lb.$core_lb.backend_pools.$penpot_ui_pool:uuid
-          protocol:
-            kind: http
-        modifiers:
-        - kind: auto_header
-          headers:
-          - Host
-          - X-Forwarded-For
-          - X-Forwarded-Port
-          - X-Forwarded-Proto
-          - X-Forwarded-Prefix
+      secret: $core.secret.passwords.$penpot_oidc_secret:value
+      signature_algorithm:
+        kind: RS256
+        secret_uuid: $core.secret.rsa_keys.$penpot_oidc_signing_key:uuid
+        previous_secret_uuid: null
+  $core.iam.idp:
+    penpot_idp:
+      name: Penpot OIDC provider
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      iam_client: $core.iam.clients.$penpot_oidc:uuid
+      callback:
+        kind: callback_uri
+        callback: f"{$core.vs.variables.$penpot_public_uri:value}/api/auth/oidc/callback"
+      # Penpot's authorization code flow sends state but no nonce.
+      nonce_required: false
+      scope: openid profile email
   $core.secret.passwords:
+    penpot_oidc_secret:
+      name: penpot_oidc_secret
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+      default_length: 32
+    penpot_s3_access_key:
+      name: penpot_s3_access_key
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+      default_length: 20
+    penpot_s3_secret_key:
+      name: penpot_s3_secret_key
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+      default_length: 40
     penpot_redis_password:
       name: penpot_redis_password
       description: penpot redis password
@@ -297,12 +351,73 @@ resources:
       name: penpot_postgres_db
       owner: $dbaas.types.postgres.instances.$penpot_postgres.users.$penpot_postgres_user:uuid
       instance: $dbaas.types.postgres.instances.$penpot_postgres:uuid
+  $s3aas.types.s3.instances:
+    penpot_s3:
+      name: "penpot-s3-service"
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      cpu: $penpot.imports.$var_default_cores:value
+      ram: $penpot.imports.$var_default_ram:value
+      disk_size: $core.vs.variables.$penpot_s3_disk_size:value
+      nodes_number: 1
+      kind: "single_node"
+      version: $penpot.imports.$rustfs_1:uuid
+      version_ref: $penpot.imports.$rustfs_1:version_ref
+
+  $s3aas.types.s3.instances.$penpot_s3.buckets:
+    penpot_assets:
+      name: "penpot-assets"
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      instance: $s3aas.types.s3.instances.$penpot_s3:uuid
+      versioning_enabled: false
+      quota_bytes: 0
+      object_lock_enabled: false
+      public: false
+
+  $s3aas.types.s3.instances.$penpot_s3.policies:
+    penpot_files_policy:
+      name: "penpot-assets-policy"
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      instance: $s3aas.types.s3.instances.$penpot_s3:uuid
+      content:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: "Allow"
+            Action:
+              - "s3:GetObject"
+              - "s3:PutObject"
+              - "s3:DeleteObject"
+              - "s3:ListBucket"
+            Resource:
+              - f"arn:aws:s3:::{$s3aas.types.s3.instances.$penpot_s3.buckets.$penpot_assets:name}"
+              - f"arn:aws:s3:::{$s3aas.types.s3.instances.$penpot_s3.buckets.$penpot_assets:name}/*"
+
+  $s3aas.types.s3.instances.$penpot_s3.users:
+    penpot_files_user:
+      name: "penpot-assets"
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      instance: $s3aas.types.s3.instances.$penpot_s3:uuid
+
+  $s3aas.types.s3.instances.$penpot_s3.users.$penpot_files_user.policies:
+    penpot_files_policy_attachment:
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      policy: $s3aas.types.s3.instances.$penpot_s3.policies.$penpot_files_policy:uuid
+      user: $s3aas.types.s3.instances.$penpot_s3.users.$penpot_files_user:uuid
+      instance: $s3aas.types.s3.instances.$penpot_s3:uuid
+
+  $s3aas.types.s3.instances.$penpot_s3.users.$penpot_files_user.access_keys:
+    penpot_files_access_key:
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      access_key: $core.secret.passwords.$penpot_s3_access_key:value
+      secret_key: $core.secret.passwords.$penpot_s3_secret_key:value
+      user: $s3aas.types.s3.instances.$penpot_s3.users.$penpot_files_user:uuid
+      instance: $s3aas.types.s3.instances.$penpot_s3:uuid
+
 exports:
-  var_penpot_realm_ingress_ipv4:
-    link: $core.vs.variables.$penpot_realm_ingress_ipv4
-  var_penpot_realm_public_scheme:
-    link: $core.vs.variables.$penpot_realm_public_scheme
-  var_penpot_realm_public_record:
-    link: $core.vs.variables.$penpot_realm_public_record
-  elementizer_publication_pool_penpot_ui_pool:
-    link: $core.network.lb.$core_lb.backend_pools.$penpot_ui_pool
+  penpot_domain:
+    link: $core.vs.variables.$penpot_domain
+  penpot_endpoint:
+    link: $core.vs.variables.$penpot_endpoint
+  penpot_trust_pem:
+    link: $core.vs.variables.$penpot_trust_pem
+  penpot_public_uri:
+    link: $core.vs.variables.$penpot_public_uri

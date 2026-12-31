@@ -1,7 +1,7 @@
 {
   "format": 1,
   "element_name": "penpot",
-  "element_version": "2.19.5",
+  "element_version": "2.20.0",
   "plan": {
     "element_description": "Open-source, web-based design and prototyping platform with real-time collaboration, design tokens and inspect mode.",
     "source_path": ".",
@@ -9,11 +9,11 @@
       "domain": {
         "secret": false,
         "default": null,
-        "description": "External domain for Penpot; leave null to serve on the realm's own address."
+        "description": "Public HTTPS origin override for an external load balancer."
       },
       "PENPOT_FLAGS": {
         "secret": false,
-        "default": "enable-log-emails disable-admin-console enable-air-gapped-conf disable-google-fonts-provider disable-dashboard-templates-section disable-telemetry",
+        "default": "enable-login-with-oidc disable-admin-console enable-air-gapped-conf disable-google-fonts-provider disable-dashboard-templates-section disable-telemetry",
         "description": "Space-separated enable-*/disable-* feature tokens; registration, password login and email verification stay on by default."
       },
       "PENPOT_ADMINS": {
@@ -24,7 +24,7 @@
       "PENPOT_PUBLIC_URI": {
         "secret": false,
         "default": null,
-        "description": "Canonical external URL of the app, set on backend, exporter and nginx; defaults to the realm's public address (EXORDOS_PUBLIC_URL)."
+        "description": "Canonical browser origin shared with the IAM callback. Defaults to the internal HTTPS endpoint."
       },
       "PENPOT_SECRET_KEY": {
         "secret": true,
@@ -73,27 +73,24 @@
         "satisfied_by": "fallback"
       },
       {
-        "env": {},
-        "need": "S3-compatible object storage (alternative to filesystem storage)",
-        "note": "The fs backend is used instead: PENPOT_OBJECTS_STORAGE_BACKEND=fs with PENPOT_OBJECTS_STORAGE_FS_DIRECTORY=/opt/data/assets (state dir, served by nginx via X-Accel-Redirect). The s3 backend and AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY stay unused.",
+        "env": {
+          "AWS_ACCESS_KEY_ID": "access_key",
+          "AWS_SECRET_ACCESS_KEY": "secret_key"
+        },
+        "need": "Private S3-compatible object storage",
+        "note": "Use S3aaS for new objects. Existing filesystem objects stay on the persistent data disk.",
         "class": "storage",
-        "disable": [
-          {
-            "name": "PENPOT_OBJECTS_STORAGE_BACKEND",
-            "when": "run",
-            "value": "fs"
-          }
-        ],
-        "element": "",
+        "disable": [],
+        "element": "s3aas",
         "fallback": "",
-        "provides": "",
-        "required": false,
-        "satisfied_by": "disabled"
+        "provides": "s3",
+        "required": true,
+        "satisfied_by": "catalog"
       },
       {
         "env": {},
         "need": "SMTP server for registration and invitation emails",
-        "note": "Off unless the enable-smtp flag and PENPOT_SMTP_* settings are configured. The default PENPOT_FLAGS include enable-log-emails, so verification links appear in the backend log instead of being mailed (they are then readable by log readers).",
+        "note": "SMTP is disabled. Configure mail delivery before using email verification or invitations.",
         "class": "email",
         "disable": [
           {
@@ -125,6 +122,21 @@
         "provides": "",
         "required": false,
         "satisfied_by": "disabled"
+      },
+      {
+        "env": {
+          "PENPOT_OIDC_CLIENT_ID": "client_id",
+          "PENPOT_OIDC_CLIENT_SECRET": "secret"
+        },
+        "need": "Exordos IAM login",
+        "note": "Register the callback under the browser origin.",
+        "class": "authentication",
+        "disable": [],
+        "element": "core",
+        "fallback": "",
+        "provides": "iam",
+        "required": true,
+        "satisfied_by": "catalog"
       }
     ],
     "services": [
@@ -150,10 +162,10 @@
         "name": "nginx",
         "root": false,
         "ports": [
-          8080
+          8443
         ],
         "command": "/bin/bash docker/images/files/nginx-entrypoint.sh /usr/sbin/nginx -c /etc/nginx/nginx.conf",
-        "ui_port": 8080,
+        "ui_port": 8443,
         "workdir": ".",
         "root_reason": ""
       }
@@ -169,17 +181,23 @@
       "state_dirs": [
         {
           "path": "/opt/data/assets",
-          "what": "Uploaded assets and object storage (fs backend), served by nginx via X-Accel-Redirect; the nginx internal alias must point at this same path",
+          "what": "Legacy filesystem objects, still served by nginx via X-Accel-Redirect.",
           "owner": ""
+        },
+        {
+          "path": "/etc/penpot/tls",
+          "what": "Per-node HTTPS identity. Never include a key in the image.",
+          "owner": "root"
         }
       ],
       "static_root": "",
       "build_runtimes": [
         "node24",
-        "rust1.91.0"
+        "rust1.99.0"
       ],
       "data_disk_size": 10,
       "system_packages": [
+        "openssl",
         "nginx",
         "gettext-base",
         "rsync",
@@ -193,13 +211,13 @@
         "fonts-noto-color-emoji"
       ],
       "install_commands": [
-        "curl --retry 5 --connect-timeout 15 --max-time 600 --retry-max-time 900 -fsSL https://download.clojure.org/install/linux-install-1.12.5.1664.sh -o /tmp/clojure-install.sh && sh /tmp/clojure-install.sh 1.12.5.1664 && clojure -Sdescribe",
-        "curl --retry 5 --connect-timeout 15 --max-time 600 --retry-max-time 900 -fsSL https://github.com/babashka/babashka/releases/download/v1.13.226/babashka-1.13.226-linux-amd64-static.tar.gz -o /tmp/babashka.tar.gz && tar -xf /tmp/babashka.tar.gz -C /usr/local/bin && rm -f /tmp/babashka.tar.gz && bb --version",
+        "curl --retry 5 --connect-timeout 15 --max-time 600 --retry-max-time 900 -fsSL https://download.clojure.org/install/linux-install-1.12.8.1686.sh -o /tmp/clojure-install.sh && bash /tmp/clojure-install.sh && clojure -Sdescribe",
+        "curl --retry 5 --connect-timeout 15 --max-time 600 --retry-max-time 900 -fsSL https://github.com/babashka/babashka/releases/download/v1.13.230/babashka-1.13.230-linux-amd64-static.tar.gz -o /tmp/babashka.tar.gz && tar -xf /tmp/babashka.tar.gz -C /usr/local/bin && rm -f /tmp/babashka.tar.gz && bb --version",
         "git clone --depth 1 --branch 4.0.6 https://github.com/emscripten-core/emsdk.git /opt/emsdk && /opt/emsdk/emsdk install 4.0.6 && /opt/emsdk/emsdk activate 4.0.6",
-        "rustup target add wasm32-unknown-emscripten && rustc --version && /opt/emsdk/emcc --version",
-        "export JAVA_TOOL_OPTIONS=-Xmx4g && (cd backend && ./scripts/build 2.19.5)",
-        "export JAVA_TOOL_OPTIONS=-Xmx4g && (cd frontend && ./scripts/build 2.19.5)",
-        "export JAVA_TOOL_OPTIONS=-Xmx4g && (cd exporter && ./scripts/build 2.19.5)",
+        "rustup target add wasm32-unknown-emscripten && rustc --version && set +u && . /opt/emsdk/emsdk_env.sh && set -u && emcc --version",
+        "export JAVA_TOOL_OPTIONS=-Xmx4g && (cd backend && ./scripts/build 2.20.0)",
+        "export JAVA_TOOL_OPTIONS=-Xmx4g && (cd frontend && ./scripts/build 2.20.0)",
+        "export JAVA_TOOL_OPTIONS=-Xmx4g && (cd exporter && ./scripts/build 2.20.0)",
         "(cd exporter/target && pnpm install && PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright pnpm exec playwright install --with-deps chromium)",
         "mkdir -p /var/www/app && cp -a frontend/target/dist/. /var/www/app/",
         "mkdir -p /etc/nginx/templates /var/log/penpot && cp docker/images/files/nginx.conf.template docker/images/files/nginx-resolvers.conf.template docker/images/files/nginx-security-headers.conf.template docker/images/files/nginx-admin-console-locations.conf.template docker/images/files/nginx-mcp-locations.conf.template docker/images/files/nginx-external-locations.conf docker/images/files/nginx-mime.types docker/images/files/config.js /etc/nginx/templates/ && printf 'daemon off;\\n' >> /etc/nginx/templates/nginx.conf.template && systemctl disable nginx",
@@ -211,100 +229,97 @@
   "fingerprint": {
     "files": {
       ".env.example": "568a1fef92ea86d633471e8edef88889c9abc4efac904a508714f5fa7070a72c",
-      ".github/workflows/auto-label.yml": "cd828d0f81d5d11fab66698a7f2f2c7014c830a40d47df517a86dbf2ae7f3d41",
-      ".github/workflows/build-adhoc.yml": "6efb8e8cd29057103ae68e927f9c7ce1b17d247fd7f18d703bd52e8545aa8827",
+      ".github/workflows/build-adhoc.yml": "a3b4a26f4852fe22357240d0f3270d2fa56f870dcecf5ad758dc31815ea1547b",
       ".github/workflows/build-bundle.yml": "4c918da2c7214fbeaee148e28c3a171d4f00ad0d337bfacaa60f64950f077f56",
-      ".github/workflows/build-develop.yml": "f030ec5542614aa7aad39db46b9ba7fb52c5997c2b56ed569aeb267fe1e75a5e",
-      ".github/workflows/build-docker-admin-console.yml": "8e5394657b4ff9d748535f9fc4b7fb96b9bc2267ff4e6b2ddacc46a915e68716",
-      ".github/workflows/build-docker-devenv.yml": "92388253e833410aab4154c87d4208537897da245b5a8efa7c9069d009f2a4b4",
-      ".github/workflows/build-docker.yml": "4472af1a2d670a9d9ea0734e20ad58be0cb58f01a106f99a7f98517ec0cd55ff",
-      ".github/workflows/build-renovate.yml": "98313362e27ed53a7a09185267ab8e0e52c28210e614e155101cf3857af91c58",
-      ".github/workflows/build-staging.yml": "65816d3a8698f7d63cd260c25cdbd4331ea81f7a1f5cf441be553a6f5c1b7176",
-      ".github/workflows/build-tag.yml": "62156350ff173ca08a44cf5ff62385dc9d94c6b3707d0b91fe07058c2874bab7",
+      ".github/workflows/build-develop.yml": "9f6ea294a0fdbab09dc1b600d6b980990ee21d77ca06abd56c0f798c93dcc58d",
+      ".github/workflows/build-docker-admin-console.yml": "893cdcdebc53fb851b0259ab2b0b045e8a94d93b0331d8c8f1a76795b587f84c",
+      ".github/workflows/build-docker-devenv.yml": "39369642455747f2b0317d25388ac1d13fffe82bcb2ff09ef1acc86b57f1eb7a",
+      ".github/workflows/build-docker.yml": "e5cca5fb8aa6873235a57ba9e6c4da90af66f890ccb16e5434ede6d821d1797f",
+      ".github/workflows/build-renovate.yml": "b13fcfb582e1783044b51482aa8772a0bb78564736c4baf058101c51e3fd0b29",
+      ".github/workflows/build-staging.yml": "80952942862a77d3fd0f0a0a9926f4a760b5b06516c21321287b3f7ae5d2814e",
+      ".github/workflows/build-tag.yml": "c3269d6ed2ca273526f98ac97c02b20875c796c946866bce3f26a16b5fa382d1",
       ".github/workflows/build-tmp-tokens.yml": "15e9590d4c61f5c52dbe7e5beb1bac93ba7a921cbb31c060e369afa0e627e54f",
       ".github/workflows/commit-checker.yml": "58d8b829e26ac31c84e1d2edd9fe94526bda1d3df617a01780f7e6f8ce9eed5c",
-      ".github/workflows/lint-workflows.yml": "00f98b3949b97a8e7d53a7416c147013d8904549e529cff76af8babb4064c916",
-      ".github/workflows/plugins-deploy-api-doc.yml": "97d9e64ef893cdf920a2239622dbcbcbfb0b497712ab945e9301ad8180948be2",
+      ".github/workflows/lint-workflows.yml": "7366a1e57705bb8871786b40769ba3857d717225abe3655ff6f02c7639371a9e",
+      ".github/workflows/plugins-deploy-api-doc.yml": "89a94f94b5801d8e14752faba108c923ca33a0699a199a5458ef749874052e8b",
       ".github/workflows/plugins-deploy-package.yml": "8c461c4161c299ec33da18c0a45ed76c1cba9c6b66e9fcb5da61b6a5d981eae9",
       ".github/workflows/plugins-deploy-packages.yml": "e3b7aafc9dc96aa99798db1072432cb95bf8298bbfc5098bac4d3cf0831bfcf8",
-      ".github/workflows/plugins-deploy-styles-doc.yml": "e8d4125838f1506dd602e0c052b786622a9f4f6bd5a58541bf516824d3ae6ffe",
-      ".github/workflows/release.yml": "5021297bfbe5a03aad2467b523fd33578ee4485f039f65cfaff659a1d9441231",
-      ".github/workflows/tests-backend.yml": "38f340f339e4bbe11c77942d9629bdfe0ad4029210f1946453c4665b4d5d1cee",
-      ".github/workflows/tests-common.yml": "4c4942eb9e6c51cbc1bfff25e35ed5b854ed0db861b89b6d8e176acf9067aebb",
-      ".github/workflows/tests-e2e.yml": "56f82ab50512ad85b2d28e8bbd89dd282d97edfd278f09863d8c6109cb1ced9a",
-      ".github/workflows/tests-exporter.yml": "9c51ccadd0de217a315312008100c46eeebdf9e15f4b708939d7b72815acf841",
-      ".github/workflows/tests-frontend.yml": "bac13f00c17f257259bd51d02144b62ffa1dcf91ae34c6b41002c58983a04ede",
-      ".github/workflows/tests-library.yml": "966d21531fe5544cfcf912ecd46fe5de056089b1d03441344e9315564cad3de4",
-      ".github/workflows/tests-mcp.yml": "3a9ae0379584b98adffecca86f89047f2e2b370e73e2b1214846872a859dbd5a",
-      ".github/workflows/tests-plugins.yml": "eae1db484e10a9bcc2f3f7b81621c0b76e646fd183f277f7275b9a1e20609b0a",
-      ".github/workflows/tests-wasm.yml": "f03703aef6d8ba2500f7c890ebb057fe6d34fcf2f94dbc6454683f73c8ba6976",
+      ".github/workflows/plugins-deploy-styles-doc.yml": "575e649f00a22cb9ec0b881ef3b6a7168b47aefe9a8bdb8cada8712ce15cfc67",
+      ".github/workflows/release.yml": "8dfb6f5e08aa414b3d3b7136a17f3155291c85d1374bb3445f408144cd08c0e8",
+      ".github/workflows/tests-backend.yml": "5f44fee5a771eb8b8f7268fcf7d1f4cd3e4d225eaf35523566da2b1c432391a1",
+      ".github/workflows/tests-common.yml": "4345599b4b24423ae11217a6eba2d164e0cd4a063c4b83e1381184c5ded5a836",
+      ".github/workflows/tests-e2e.yml": "d2213fda48eb723082bbeeff9712165650a90de48e225cf7dadacfca549d98be",
+      ".github/workflows/tests-exporter.yml": "66baff13fe998bad862da75a9887d9eb6cb337d2c978e4ee1fe53c85de4b1164",
+      ".github/workflows/tests-frontend.yml": "f193939b99cce2e870505e3a7863649a0b1a4998921ce5a3d2d0289e473e8243",
+      ".github/workflows/tests-library.yml": "af2bf46dae5037d3b3867b8dca910a153326ac0e9a05dee903e09b2ae60ed97c",
+      ".github/workflows/tests-mcp.yml": "27400c768a24899aee3b33d9d5a0a0e65bf523e1b592a0a9f2a30d661cca5adb",
+      ".github/workflows/tests-plugins.yml": "8a0ad6315d7bcaf7d361e80b69f31a5dd37b79ad672c244038919974b7d9a985",
+      ".github/workflows/tests-wasm.yml": "46fe41f85d08dd19720e13be27e2ac7f460d5ae18d286cc11d89e67a7a0780f2",
       ".nvmrc": "4409d3bfa08b82f385bd424eeda65fc63b756129f0e89e82df77f1fecafccc14",
-      "backend/package.json": "ed03a73b70674190ec666ba245b5ec426d0dc10135b0ee586a496d3e63e42a99",
-      "backend/pnpm-lock.yaml": "8ff0a500a54654213d697e6d4bf51d7b7d22f4030675850917a739893f67c63a",
-      "common/package.json": "2ad0ecb70100f26bf108e554083173602aa642340c42363a0cafffb3a64ea6d5",
-      "common/pnpm-lock.yaml": "99528a6b3db4df4c6a388da915e5da7cc42b98e0ea04c4b5afa71dfc04cfd356",
-      "docker/devenv/Dockerfile": "e5e82482611f68e5f149fbab701269dd4828666d0bf48f96df10aba3ee1bfec0",
-      "docker/devenv/defaults.env": "16dcd9c013dfa4a727b9f0958d92f0ae97bdb92fe2636a6b8e5de299ef313d35",
+      "backend/package.json": "b2682aa3250a647bb526c9a548ae505320f77f6d09814fb6aa6e8f27d06488cd",
+      "backend/pnpm-lock.yaml": "63478c073235543e83c92dc60d5071e1115d070f59112646e92c1694b8685d03",
+      "common/package.json": "da65fda626600e395a0a49c34e112041ff57dccb2342d68b3b7debf2d715eb87",
+      "common/pnpm-lock.yaml": "fa5a8e233201c1c27dcf5d672f3e94661c9c8178383155ae59da0b4f4acaba88",
+      "docker/devenv/Dockerfile": "b0b7810f3e0a7913c17d1ca11be22ae142eea594f6b465ef59edbdf3888c546b",
+      "docker/devenv/defaults.env": "b507c450107cd44ffafddd82eb63e7b553e7b7ce9ccfbdd8ae6ce8c5600752e9",
       "docker/devenv/docker-compose.gpu.yml": "640c2cecfe7f4077184490a52436abd761f1607821da540f8d71576780f64e30",
-      "docker/devenv/docker-compose.infra.yml": "04d7adbca01ed398609ec49301212c9082564de165ad87ed9c3d5b5202b5a79f",
-      "docker/devenv/docker-compose.main.yml": "730dcf66aa0bd40eab125750069ce9da2cbcd1013e94dd8373164b9303464a7e",
+      "docker/devenv/docker-compose.infra.yml": "6752e2021e9b63071d361d74bb02781316d15e8c5b98f852a136acc5feb46eee",
+      "docker/devenv/docker-compose.main.yml": "ee3070047e90b4272cf06892482cb5414738fc040a27deacb4035596df4b67e3",
       "docker/devenv/docker-compose.opencode.yml": "cd6aa51f3707a3c06563047b45809c666d87f89bd8620aa77193d9d660a5247f",
-      "docker/imagemagick/Dockerfile": "8265abfa4d6c409de86ed547a2e6e690cacb0be7277a5733b84c954f9b33db22",
+      "docker/imagemagick/Dockerfile": "4f6ae2c39fbc52e0a76b947e197274e57f655cdf81257e3b90e9bcf439d629c6",
       "docker/images/Dockerfile.backend": "23273c9468440f6f14958557d12ada053080a81375a5c1724a6bec5fd8961073",
       "docker/images/Dockerfile.exporter": "6afd6652ee7f58ffc84445573fb120afbcd93dcc672ba894dfe6a571486431fc",
       "docker/images/Dockerfile.frontend": "9b131e0d11c6dda7ffe9742aeab7562a3cdb5b5871ed9afee3bbc5e6169c394d",
       "docker/images/Dockerfile.mcp": "8341f858c52674a281810114da16c4322c07c268224565c6a63b1402be7f9732",
       "docker/images/Dockerfile.media-processor": "264cafa92a022aaf5ffdb959f1425575fc28657c3db7637e5a6a68a6b270206f",
       "docker/images/Dockerfile.storybook": "14836d2bbfa7d86f3ea3ffa95547ee1e0b4b537f5b62ba18be59c39a668e30e0",
-      "docker/images/docker-compose.yaml": "a87b696d2e309fc4b1a52cf04300f64510f5d847de944c1c17b284d8bd0e8d0b",
-      "docs/package.json": "59c51a3079e15c2a5451ff7424ab52cc51f99b65df786dc32f57b64fb7f7ac81",
-      "docs/pnpm-lock.yaml": "935539b59705131a3565fed33e0feef8d67bf7222136aca741750ef41f881d0f",
-      "exporter/package.json": "198f97e52e8410ef90b8c6479006172d7edfcb7676f947cf2be7cc10907d2d99",
-      "exporter/pnpm-lock.yaml": "835ce130f05515d33551d6253c7a504357f85c52826ff51bb8b979f6510c69e1",
-      "frontend/package.json": "02c2345337f5d822a6f7fea3a31183826bb56b3d22f07e5ddf9619f67664f007",
-      "frontend/packages/draft-js/package.json": "4d0705ec3bbefe461b132e3f23fef6a629a062c7e89e6eb651ae46b37fe59e84",
-      "frontend/packages/mousetrap/package.json": "1761f39b815db46e47b5149d85c2ff52bd0660bc68ac881c22ce9c481c3b3c48",
-      "frontend/packages/tokenscript/package.json": "1c68931367c1215b1ae24a72e077bdf0dd32c3e83069a1c5d5a81bbda69357ad",
-      "frontend/packages/ui/package.json": "620142aa3a35202d7e0f9a2f822087c6635e60f90647926364155d7e465d8dba",
-      "frontend/pnpm-lock.yaml": "a732d834107bc0e1c5bbf863634762de8e14096aeabaddf519a0094ef0be73df",
-      "frontend/text-editor/package.json": "702cb91ed9fce2575163557ed181ea4f286547b00d7a1e129ebfc3ae3c642237",
-      "library/package.json": "0c378f9329af8c77e26d71135fc14cf70d732fd7be4fcfc41df53f16d096d3a8",
-      "library/pnpm-lock.yaml": "8e325fe9fb90104fd40c05c0526566b05549e0a86bdfc113480f1acb7f9afd5d",
-      "mcp/package.json": "91a42b68432d889fda517185fa00184a4c10989282f6aaf7df5f68f6c322cc8f",
-      "mcp/packages/common/package.json": "856af250462c4fc4680de9b6243d00d17d271f84262855b717d3ad1fad84b938",
-      "mcp/packages/plugin/package.json": "437556cc73d2364eb0c3ce46b4faf82fe6a39027bb104771b920562b1cb650c6",
-      "mcp/packages/server/package.json": "ffdd20328d0a4c94757b92c96cb22e2f35b996a02ab86b6cb2da98b3f5ede2b5",
-      "mcp/pnpm-lock.yaml": "711b8c95371b5072b08cf8735d67facffe8ef135ca03ce838401b754267835fd",
-      "media-processor/package.json": "6b3a7ddfabd53f3f27c41cfbce19ef008898b838c08f364c174614f359abb46f",
-      "media-processor/pnpm-lock.yaml": "af63d6351fcae10e66049a7b59e0e4e281a1c7c71a0be883750cfe5223d0c136",
-      "package.json": "b4f91c4d5483a5595351b3d07117d4d3b243f8a51ea6baa73506466a96aca3f4",
+      "docker/images/docker-compose.yaml": "1cc8c2971bf6ee19f6e3ee244ecbc15a276112678a0580e27c762f74ad9a0e7e",
+      "docs/package.json": "e9e025bfa01079a1dcb8e53a497f557449653031bbf9f8c7ef2fd41db17d6802",
+      "docs/pnpm-lock.yaml": "212e5efbfccf9839e569773a55d2ce00f95988b87807dd53897bb03f5d2d1a42",
+      "exporter/package.json": "e4cf10be3d02fa10d19f5ced0595de6557330ce66b01a9752bb4b15e95e4c9fb",
+      "exporter/pnpm-lock.yaml": "453b53bee5fb1a247a3436fe109ecf25634dce8241afafb0755129dc03576a5b",
+      "frontend/package.json": "7c4487bce907da4f2113c0a2db339eb31e5e6e4ca9f707950692b8ac2bcf13ab",
+      "frontend/packages/draft-js/package.json": "830ed029598f3425275aa52df74794ac5802396ab37f8a139c8422b1253dc553",
+      "frontend/packages/mousetrap/package.json": "168d6c9b77a8a645da5d9a6a5b96d351f256d9d227947544fede0f4903bf84bd",
+      "frontend/packages/ui/package.json": "f5a438ff0a64374b273f21ef4ecdfd8317869180f49ed21eef3bf6d5a20b16fb",
+      "frontend/pnpm-lock.yaml": "774d84242a835786c97e3ae77257c2fe69f51c48221c32d984568a3644013248",
+      "frontend/text-editor/package.json": "6b9d1e4dd0f729d350145095f2c732dfb0375e910abf889e68534f247aaa89e5",
+      "library/package.json": "ce699e1fd148cab79e4e96c30a73c23d632d4db07630fff282587be87623e232",
+      "library/pnpm-lock.yaml": "7b1bb9ff4766bfedb997f2be9cfa836e0bac4dc881e1d6cc0c06537cb7d05e74",
+      "mcp/package.json": "c4d237114da37f9ed3c38c6ecce994333a6b24c0674fe363c4b92324825680f2",
+      "mcp/packages/common/package.json": "2788e403ec9bd514a81e0c49127f242a04b9620900f103a76b0dff34aa0077ec",
+      "mcp/packages/plugin/package.json": "21bacacb88f7b2f6eef835688858b986598df1523b84af8ce188b7d826d72be4",
+      "mcp/packages/server/package.json": "d4a12d0be9aaa8d761e30aa48b54e9f18b86cc9c7b540699b3614c811829caac",
+      "mcp/pnpm-lock.yaml": "094580c51b4b1faa9addaa18963ca9caa7e0687ab75faa439f274a3cd20dbf7a",
+      "media-processor/package.json": "62addb258a34cb61eeff5067be34146f84a3eddd94d17fe936fd26fec0352e22",
+      "media-processor/pnpm-lock.yaml": "a06db8574e65f6e85e0c0ad436aa45a66ca1dfd8974e90b5bb6e4750ccc3e9fa",
+      "package.json": "e8993d394d1dfca70b1f2aebdb158624298513dc1e86739a467604ec98289a6d",
       "plugins/.env.example": "581a93b266763e33c0088fe3e2d5884ac212bd0a0f9ff85e43db0adf54b2040f",
-      "plugins/apps/colors-to-tokens-plugin/package.json": "4dc060cc73dc86395886fe11836aca08f79c36a6652638fb24b8fb5df3d1440c",
-      "plugins/apps/composable-test-suite/package.json": "49532e4170f418641caa8161824500bba391050a15ef65b79d854f71ea824605",
-      "plugins/apps/contrast-plugin/package.json": "714d4069de564afd619dbcb7c2840da2eadaf662991adc82b6b635efbf3d5e29",
-      "plugins/apps/create-palette-plugin/package.json": "c6e94e9f01c362938553822e74902de4282a2b1fa2d096bacf5eca02eddc24ff",
-      "plugins/apps/e2e/package.json": "793c1694a6d61125bbbdc1314ff314a494118dc3c3bf1582012805f82c45846d",
-      "plugins/apps/example-styles/package.json": "1c0353d6d4ca519e08bdaa4193319d77d4cb8b7d2bad1df3fad33522da756e12",
-      "plugins/apps/icons-plugin/package.json": "eab6d34a92b59c110c04981f696612375cb8f672f2b199114601d5d5014b7755",
-      "plugins/apps/lorem-ipsum-plugin/package.json": "673f83acd53e8daa30b339b63476e926b15301115d303c3170697295ab7b502b",
-      "plugins/apps/plugin-api-test-suite/package.json": "f59fb763e7c1ed02942e69ce3556136114d4a0db18329a24add2feec8a718aa2",
-      "plugins/apps/poc-state-plugin/package.json": "dc191dd8ee34208dd6ff2eac45de88bad8e7284876d22aad4487a532e8b97a5f",
-      "plugins/apps/poc-tokens-plugin/package.json": "5e1794f3998c0a740ef3a0ba7e14153606dd3c2326974e781f55c884a1490d79",
-      "plugins/apps/rename-layers-plugin/package.json": "9f90f0b8d7c6d0eb9d43e317d0b82fa0651aac3bb17fd1c1c920e8182d55fdb5",
-      "plugins/apps/table-plugin/package.json": "ea9438305685adc5ef0d0d03284952619dfceb7938a1ff7a9cacae36d1c0cbcb",
-      "plugins/libs/plugin-types/package.json": "cdcdde5fa4a906b47c846ddfec95b60aa22c0e28006ef14d79c18035b80b6ac0",
-      "plugins/libs/plugins-runtime/package-lock.json": "c0e3edd949493b9854eddba86c3f172adad2970f5803971763169b51edc51cfa",
-      "plugins/libs/plugins-runtime/package.json": "910b62f67cc2e546666b2ec0844bc349839c2f7f048e62ce115b1ec4026d7cf7",
-      "plugins/libs/plugins-styles/package.json": "d71709685b7cb40723cd8467f4c5f73efe967face444952da02df8d868cdf1fa",
-      "plugins/package.json": "6e42d13557bb56c4c9c482b9b6ac21e153d69349d1c2fcaef09289834475081b",
-      "plugins/pnpm-lock.yaml": "de79c1b6416daa7507447e8b98c87c5018d09ae2dfe676f631ac1c591b4353f0",
-      "pnpm-lock.yaml": "5d881c0390087088ceafaae2ffdf929e500ff420e979d728b5614c576016f381",
-      "render-wasm/Cargo.lock": "0b32e2262e2628decceba107615b2505c23e4f5a93c7dad579d3fc7a4df3ce0f",
-      "render-wasm/Cargo.toml": "663b6233521b1781a9327361a8a200a5dc1627c47ab05a1640c59c23915adb9f",
+      "plugins/apps/colors-to-tokens-plugin/package.json": "7d75af4d5861b47c064bbc4548de540d06069d6307d896692ffc9b39a43218b9",
+      "plugins/apps/composable-test-suite/package.json": "a6aaab528b3e09667e78913ba44c2a59bdfa3db1cb7fb6ce47e157c6c2e9c24b",
+      "plugins/apps/contrast-plugin/package.json": "6b91086a331fbdda00653b3ff0387060673d72d07fd4c70b4d098024e26379c1",
+      "plugins/apps/create-palette-plugin/package.json": "e548418c640816b90a80689b8d13f2425f0df2049f487366b34f1fd2d1522469",
+      "plugins/apps/e2e/package.json": "3881f211e5dcdfccf97ba7c2955494558310acab8b1e1ccc80694a544f8ed12c",
+      "plugins/apps/example-styles/package.json": "a3d3ae2b4fb19d4d13802232083729ddcfa4a9f63390add42bd6b839eaa69054",
+      "plugins/apps/icons-plugin/package.json": "8738076a085a41c17188cc12f6f28944e8bdf589edddd1dee8bf690314ab8ec0",
+      "plugins/apps/lorem-ipsum-plugin/package.json": "8f1a3ddba4b187b2dd7737d0ed74b5f25c1d052abb17f43a6fefe692e6714f82",
+      "plugins/apps/plugin-api-test-suite/package.json": "479957dc8ba6dd3501a714cb691b882e74a4abd511af851533f787359113e430",
+      "plugins/apps/poc-state-plugin/package.json": "5ed6087c2d548dd9a5c29a1c1a0aef0a3d3bde5bf9fdd9919aac84dc7232a547",
+      "plugins/apps/poc-tokens-plugin/package.json": "6ecee7266f633847c7766835570a831458a9ff780e6d15c7c4ecae5eccca5396",
+      "plugins/apps/rename-layers-plugin/package.json": "1a16bafc0708fbc501c1dc1ce09607b84396cb4eb67631b401be4892a71608b0",
+      "plugins/apps/table-plugin/package.json": "7e00f7d06e68ae1b9949349b3818d0aad64535d4f69927f8d30aa0ba9dfb14e4",
+      "plugins/libs/plugin-types/package.json": "8d27dc3283af670f692013ea7f119a25110b702c991477f1bc62587b332e723a",
+      "plugins/libs/plugins-runtime/package.json": "7ac088b5c426b16a2e8ec91f90cca3ee581fdc754035a2818640fae0e5a5b6cf",
+      "plugins/libs/plugins-styles/package.json": "2a2d8dcf0f6d8ead00ff20ef180d2e79a77d3d27d98d18caf2f61bf09c0af32f",
+      "plugins/package.json": "3d81bc4183bd66c876ab8b34b2acf3f4b1fea9fa0782912d3a6ade50f41146bb",
+      "plugins/pnpm-lock.yaml": "0e9cdeec6c87caddd98ca77cc2e9c83e2707d9ad35864248f5ca6956f391c7c5",
+      "pnpm-lock.yaml": "6a6060b1a585ddd630baa12000d4e95aa346bbeeb6121ac9b29123d64aba6972",
+      "render-wasm/Cargo.lock": "a37a0c60bd555941f1e45075906630cd4df99173cc0123ef029dd03e1f0435e2",
+      "render-wasm/Cargo.toml": "4965ac59968afb3ce0891386f074b57035865b11f3e2447a4164a1220cc072dd",
       "render-wasm/macros/Cargo.lock": "673ade24f7f00b69751410b0701ffccaf7dbf5ee87f18dc3ad7883f776b15f85",
       "render-wasm/macros/Cargo.toml": "69efbd5604d607fab381fd148df35104cfa52f64187a44cd81e36d01915f5e38",
-      "render-wasm/package.json": "7f9bbe8bf6906a0569392568a91e971d8f7d5899dde945dd7b9403991f0e6ccd",
-      "render-wasm/pnpm-lock.yaml": "649dfd2b226f309429ea9d2c0173adb52394eb6790ab9b84e80254b025a676a9"
+      "render-wasm/package.json": "851c38fd7f829a6a542bf61708d35014c9db1c2370f98533c79d2b129db06111",
+      "render-wasm/pnpm-lock.yaml": "e1bc5b04f024ea5804579746b822ef25dc5cde4a307f8ff8fe739df2d266a45e"
     },
     "settings": [
       "BUILD_DATE",
@@ -420,7 +435,7 @@
     "settings_classes": []
   },
   "source": {
-    "url": "https://github.com/penpot/penpot/archive/refs/tags/2.19.5.tar.gz",
+    "url": "https://github.com/penpot/penpot/archive/refs/tags/2.20.0.tar.gz",
     "ref": ""
   }
 }
