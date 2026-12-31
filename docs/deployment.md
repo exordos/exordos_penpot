@@ -1,4 +1,4 @@
-# Penpot 2.20.0 on Exordos
+# Penpot 2.20.2 on Exordos
 
 The `penpot` element needs Core, DBaaS and S3aaS. It creates a PostgreSQL
 database, a single-node RustFS instance with a private bucket and a scoped
@@ -66,10 +66,15 @@ between Penpot and storage before placing private assets there.
 
 ## Upgrade and rotation
 
-Before upgrading, snapshot PostgreSQL and persistent data. Review the
-[2.20.0 migration notes](https://github.com/penpot/penpot/releases/tag/2.20.0),
-especially for large databases and existing audit consumers. A filesystem
-object remains on its original backend until separately migrated.
+Before upgrading, snapshot PostgreSQL and persistent data. For upgrades
+from 2.19.x, follow the [upstream upgrade guide](https://github.com/penpot/penpot/blob/2.20.2/operations/2.20.0-unified.md).
+A filesystem object remains on its original backend until separately migrated.
+
+Upgrading from 2.20.0 runs migrations 0160–0162 at startup. On large
+databases, prebuild the [0160 indexes](https://github.com/penpot/penpot/blob/2.20.2/operations/2.20.0-unified.md#16-profile-deletion-indexes)
+concurrently to avoid blocking writes. On busy installations, follow the
+[file table procedure](https://github.com/penpot/penpot/blob/2.20.2/operations/2.20.1-file-table.md)
+before deployment to control when 0161 takes an exclusive lock on `file`.
 
 The old publication imports the Core LB pool. Plan a maintenance window
 to move its consumers and retire that binding before replacing the old
